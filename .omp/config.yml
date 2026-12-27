@@ -1,0 +1,8 @@
+# Project settings for omp 19.8.x.
+# Loaded from .omp/config.yml (or .omp/settings.json).
+
+# Allow the task tool to honor isolated: true and run a subagent in a separate checkout.
+task.isolation.enabled: true
+
+# Advisor stays off until a model is assigned. See README.
+advisor.enabled: false

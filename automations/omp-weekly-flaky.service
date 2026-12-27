@@ -1,0 +1,7 @@
+[Unit]
+Description=Weekly omp harness flaky-test scan
+
+[Service]
+Type=oneshot
+WorkingDirectory=/workspace/omp-harness
+ExecStart=/workspace/omp-harness/scripts/weekly-flaky-scan.sh

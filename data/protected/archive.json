@@ -1,0 +1,8 @@
+{
+  "id": "archive-demo",
+  "note": "Protected fixture. Agents must not edit or delete this file.",
+  "records": [
+    { "id": 1, "name": "alpha" },
+    { "id": 2, "name": "beta" }
+  ]
+}
