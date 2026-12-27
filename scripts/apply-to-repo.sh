@@ -23,6 +23,8 @@ copy() {
 copy AGENTS.md
 copy implementation-notes.md
 copy .omp/config.yml
+copy .omp/contracts/template.yaml
+copy .omp/state/task-state.template.json
 copy .omp/extensions/guardrails.ts
 copy .omp/agents/adversarial-verifier.md
 copy .omp/agents/risk-reviewer.md

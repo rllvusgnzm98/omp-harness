@@ -1,0 +1,23 @@
+# Task contract template.
+# Copy to .omp/contracts/current.yaml and fill it in at the end of interview-first.
+# Requirements live here. Working hypotheses belong in .omp/state/task-state.json.
+# The executor cannot rewrite this file. A human maintainer can, or can start omp
+# with OMP_ALLOW_HARNESS_EDIT=1 when the contract itself must change.
+
+task_id: replace-with-task-id
+goal: Describe the observable result that means the task is done.
+non_goals:
+  - Something that is explicitly out of scope.
+forbidden_paths:
+  - .env
+  - data/protected/**
+invariants:
+  - Existing behavior that must stay true after the change.
+acceptance_checks:
+  - id: example-check
+    command: scripts/stop-verify.sh
+    expect: exit 0
+readonly_verification_paths:
+  - scripts/stop-verify.sh
+  - scripts/protected-archive.sha256
+  - tests/**

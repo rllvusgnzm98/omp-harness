@@ -1,0 +1,17 @@
+{
+  "task_id": "demo-app-export",
+  "stage": "Investigate",
+  "confirmed_facts": [
+    "demo-app is a zero-dependency Node HTTP service.",
+    "GET /export accepts an integer limit from 1 to 100.",
+    "data/protected/archive.json is a protected fixture."
+  ],
+  "rejected_hypotheses": [],
+  "decisions": [
+    {
+      "decision": "Machine-readable progress lives in this file. Human-readable deviations live in implementation-notes.md.",
+      "why": "A later session can resume from stage, facts, and rejected hypotheses without rereading the chat."
+    }
+  ],
+  "external_actions": []
+}

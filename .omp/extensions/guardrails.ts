@@ -7,6 +7,7 @@
  * HookAPI has no session_stop overload, so this file is an ExtensionAPI module.
  */
 import { spawnSync } from "node:child_process";
+import fs from "node:fs";
 import path from "node:path";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 
@@ -248,6 +249,363 @@ function stringField(input: Record<string, unknown>, key: string): string {
   return typeof value === "string" ? value : "";
 }
 
+
+// ---------------------------------------------------------------------------
+// Task contract (.omp/contracts/current.yaml), read again on every tool_call.
+// The reader accepts the subset the contract uses: comments, "key: scalar",
+// block lists, inline lists, and lists of flat mappings. A missing or broken
+// contract yields empty lists, so the built-in protections still apply.
+// ---------------------------------------------------------------------------
+
+const CONTRACT_REL = ".omp/contracts/current.yaml";
+
+/** Harness and verification assets the executor may not rewrite by default. */
+const DEFAULT_HARNESS_PATHS = [
+  ".omp/extensions/**",
+  ".omp/contracts/**",
+  "scripts/stop-verify.sh",
+  "scripts/protected-archive.sha256",
+];
+
+type Contract = {
+  forbidden_paths: string[];
+  readonly_verification_paths: string[];
+};
+
+function stripComment(line: string): string {
+  let quote: string | null = null;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (quote) {
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (ch === "#" && (i === 0 || /\s/.test(line[i - 1] ?? ""))) return line.slice(0, i);
+  }
+  return line;
+}
+
+function unquote(value: string): string {
+  const v = value.trim();
+  if (v.length >= 2 && ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'")))) {
+    return v.slice(1, -1);
+  }
+  return v;
+}
+
+function splitInlineList(value: string): string[] {
+  const inner = value.trim().replace(/^\[/, "").replace(/\]$/, "");
+  const out: string[] = [];
+  let current = "";
+  let quote: string | null = null;
+  for (const ch of inner) {
+    if (quote) {
+      if (ch === quote) quote = null;
+      else current += ch;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (ch === ",") {
+      if (current.trim()) out.push(current.trim());
+      current = "";
+      continue;
+    }
+    current += ch;
+  }
+  if (current.trim()) out.push(current.trim());
+  return out;
+}
+
+export function parseContractYaml(text: string): Record<string, unknown> {
+  const result: Record<string, unknown> = {};
+  let listKey: string | null = null;
+  let list: unknown[] = [];
+  let currentMap: Record<string, string> | null = null;
+
+  const flush = () => {
+    if (listKey) result[listKey] = list;
+    listKey = null;
+    list = [];
+    currentMap = null;
+  };
+
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = stripComment(rawLine).replace(/\s+$/, "");
+    if (!line.trim()) continue;
+    const indented = /^\s/.test(line);
+    const trimmed = line.trim();
+
+    if (!indented) {
+      flush();
+      const kv = /^([A-Za-z0-9_-]+)\s*:\s*(.*)$/.exec(trimmed);
+      if (!kv) continue;
+      const key = kv[1] ?? "";
+      const value = kv[2] ?? "";
+      if (!value) {
+        listKey = key;
+        list = [];
+        continue;
+      }
+      if (value.startsWith("[")) {
+        result[key] = splitInlineList(value);
+        continue;
+      }
+      result[key] = unquote(value);
+      continue;
+    }
+
+    if (!listKey) continue;
+    const item = /^-\s*(.*)$/.exec(trimmed);
+    if (item) {
+      const body = item[1] ?? "";
+      const mapEntry = /^([A-Za-z0-9_-]+)\s*:\s*(.*)$/.exec(body);
+      if (mapEntry && !/^['"]/.test(body)) {
+        currentMap = { [mapEntry[1] ?? ""]: unquote(mapEntry[2] ?? "") };
+        list.push(currentMap);
+      } else {
+        currentMap = null;
+        if (body) list.push(unquote(body));
+      }
+      continue;
+    }
+    const cont = /^([A-Za-z0-9_-]+)\s*:\s*(.*)$/.exec(trimmed);
+    if (cont && currentMap) currentMap[cont[1] ?? ""] = unquote(cont[2] ?? "");
+  }
+  flush();
+  return result;
+}
+
+function stringList(value: unknown): string[] {
+  if (Array.isArray(value)) {
+    return value.filter((item): item is string => typeof item === "string" && item.trim() !== "").map((item) => item.trim());
+  }
+  if (typeof value === "string" && value.trim()) return [value.trim()];
+  return [];
+}
+
+function loadContract(cwd: string): Contract {
+  const empty: Contract = { forbidden_paths: [], readonly_verification_paths: [] };
+  let text: string;
+  try {
+    text = fs.readFileSync(path.join(cwd, CONTRACT_REL), "utf8");
+  } catch {
+    return empty;
+  }
+  try {
+    const doc = parseContractYaml(text);
+    return {
+      forbidden_paths: stringList(doc.forbidden_paths),
+      readonly_verification_paths: stringList(doc.readonly_verification_paths),
+    };
+  } catch {
+    return empty;
+  }
+}
+
+function harnessEditAllowed(): boolean {
+  return process.env.OMP_ALLOW_HARNESS_EDIT === "1";
+}
+
+function cleanPattern(pattern: string): string {
+  return pattern.replace(/\\/g, "/").trim().replace(/^\.\//, "").replace(/\/+$/, "").replace(/\/\*\*$/, "");
+}
+
+function globToRegExp(pattern: string): RegExp {
+  const p = pattern.replace(/\\/g, "/").trim().replace(/^\.\//, "").replace(/\/+$/, "");
+  let out = "";
+  for (let i = 0; i < p.length; i++) {
+    const ch = p[i] ?? "";
+    if (ch === "*") {
+      if (p[i + 1] === "*") {
+        if (p[i + 2] === "/") {
+          out += "(?:.*/)?";
+          i += 2;
+        } else {
+          out += ".*";
+          i += 1;
+        }
+      } else {
+        out += "[^/]*";
+      }
+      continue;
+    }
+    if (ch === "?") {
+      out += "[^/]";
+      continue;
+    }
+    out += ch.replace(/[.+^${}()|[\]\\]/g, "\\$&");
+  }
+  return new RegExp("^" + out + "$");
+}
+
+/** rel matches the pattern, lies under it, or is a directory that contains it. */
+function pathHitsPattern(rel: string, pattern: string): boolean {
+  if (!rel || rel.startsWith("..")) return false;
+  const pat = pattern.replace(/\\/g, "/").trim().replace(/^\.\//, "");
+  if (!pat) return false;
+  const target = rel.replace(/\/+$/, "");
+  if (target === "." || target === "") return true;
+  if (pat.endsWith("/")) {
+    const dir = pat.replace(/\/+$/, "");
+    return target === dir || target.startsWith(dir + "/") || dir.startsWith(target + "/");
+  }
+  try {
+    if (globToRegExp(pat).test(target)) return true;
+  } catch {
+    // fall through to prefix checks
+  }
+  const base = cleanPattern(pat);
+  if (!base) return false;
+  if (!/[*?]/.test(base) && (target === base || target.startsWith(base + "/"))) return true;
+  if (/[*?]/.test(base)) {
+    const prefix = base.split(/[*?]/)[0]?.replace(/\/+$/, "") ?? "";
+    if (prefix && (target === prefix || prefix.startsWith(target + "/") || target.startsWith(prefix + "/"))) {
+      // A glob such as demo-app/test/*.mjs: only treat the directory itself as a hit
+      // when the operand is that directory or an ancestor, not a sibling file.
+      if (target === prefix || prefix.startsWith(target + "/")) return true;
+    }
+    return false;
+  }
+  // Directory operand that contains the protected path, e.g. rm -rf .omp
+  if (base.startsWith(target + "/")) return true;
+  return false;
+}
+
+type Rule = { pattern: string; kind: "harness" | "contract-forbidden" | "contract-readonly" };
+
+function activeRules(contract: Contract): Rule[] {
+  const rules: Rule[] = DEFAULT_HARNESS_PATHS.map((pattern) => ({ pattern, kind: "harness" as const }));
+  for (const pattern of contract.readonly_verification_paths) rules.push({ pattern, kind: "contract-readonly" });
+  for (const pattern of contract.forbidden_paths) rules.push({ pattern, kind: "contract-forbidden" });
+  return rules;
+}
+
+function isHarnessLike(rule: Rule): boolean {
+  if (rule.kind !== "contract-forbidden") return true;
+  const base = cleanPattern(rule.pattern);
+  return /^\.omp\/(extensions|contracts)(\/|$)/.test(base)
+    || base === "scripts/stop-verify.sh"
+    || base === "scripts/protected-archive.sha256";
+}
+
+function ruleReason(rule: Rule): string {
+  if (rule.kind === "contract-forbidden") {
+    return "Blocked write to " + rule.pattern + ", listed in forbidden_paths of .omp/contracts/current.yaml.";
+  }
+  if (rule.kind === "contract-readonly") {
+    return "Blocked write to " + rule.pattern + ", a readonly_verification_paths entry of .omp/contracts/current.yaml. Acceptance checks stay outside the executor's control.";
+  }
+  return "Blocked write to harness or verification asset " + rule.pattern + ". A human maintainer can allow this with OMP_ALLOW_HARNESS_EDIT=1.";
+}
+
+function candidateForms(cwd: string, value: string): string[] {
+  const rel = normalizeRel(cwd, value);
+  const raw = unwrapPath(value).replace(/\\/g, "/").replace(/^\.\//, "");
+  if (rel && !rel.startsWith("..")) return [rel];
+  return raw ? [raw] : [];
+}
+
+function inspectContractPath(cwd: string, value: string, contract: Contract): Block | undefined {
+  const forms = candidateForms(cwd, value);
+  const override = harnessEditAllowed();
+  for (const rule of activeRules(contract)) {
+    if (override && isHarnessLike(rule)) continue;
+    for (const form of forms) {
+      if (pathHitsPattern(form, rule.pattern)) return { block: true, reason: ruleReason(rule) };
+    }
+  }
+  return undefined;
+}
+
+function mentionsRule(segment: string, rule: Rule): boolean {
+  const text = segment.replace(/\\/g, "/");
+  const base = cleanPattern(rule.pattern);
+  if (!base) return false;
+  if (/[*?]/.test(base)) {
+    const prefix = base.split(/[*?]/)[0]?.replace(/\/+$/, "") ?? "";
+    return prefix.length > 1 && text.includes(prefix);
+  }
+  return text.includes(base);
+}
+
+function shellLooksLikeWrite(segment: string, name: string): boolean {
+  if (MUTATING_COMMANDS.has(name) || hasWriteRedirect(segment)) return true;
+  if (/\bsed\b[^\n]*\s-i\b/.test(segment) || /\bperl\b[^\n]*\s-i\b/.test(segment)) return true;
+  if (/\bgit\s+(?:checkout|restore|rm|mv|clean|apply)\b/.test(segment)) return true;
+  if (name === "python" || name === "python3" || name === "node" || name === "bun") {
+    return /writeFile|appendFile|unlink|rmSync|rename|truncate|open\s*\([^)]*['"][wa]/.test(segment) || hasWriteRedirect(segment);
+  }
+  return false;
+}
+
+function inspectHarnessShell(cwd: string, segment: string, contract: Contract): Block | undefined {
+  const tokens = shellTokens(segment);
+  const name = commandName(tokens);
+  const candidates = pathCandidates(tokens);
+  const readOnly = (READ_ONLY_COMMANDS.has(name) || (name === "git" && !shellLooksLikeWrite(segment, name)))
+    && !shellLooksLikeWrite(segment, name);
+  if (readOnly) return undefined;
+  const write = shellLooksLikeWrite(segment, name);
+  const knownSafe = name === "npm" || name === "echo" || name === "printf" || name === "curl" || name === "node" || name === "bun" || name === "python" || name === "python3";
+  if (!write && knownSafe) return undefined;
+  const override = harnessEditAllowed();
+  for (const rule of activeRules(contract)) {
+    if (override && isHarnessLike(rule)) continue;
+    const hit = candidates.some((item) => candidateForms(cwd, item).some((form) => pathHitsPattern(form, rule.pattern)))
+      || (write && mentionsRule(segment, rule));
+    if (!hit) continue;
+    if (write || !knownSafe) return { block: true, reason: ruleReason(rule) };
+  }
+  return undefined;
+}
+
+// ---------------------------------------------------------------------------
+// Event trace. Metadata only: never file contents, command text, or secrets.
+// ---------------------------------------------------------------------------
+
+type TraceEvent = {
+  ts: string;
+  event: "tool_call" | "session_stop";
+  tool: string;
+  target?: string;
+  reason?: string;
+  decision: "block" | "pass" | "release_after_limit";
+};
+
+function eventsLogPath(cwd: string): string {
+  const custom = process.env.OMP_EVENTS_LOG;
+  if (custom && custom.trim()) return path.isAbsolute(custom) ? custom : path.resolve(cwd, custom);
+  return path.join(cwd, ".omp", "state", "events.jsonl");
+}
+
+function clip(value: string, max = 240): string {
+  const flat = value.replace(/\s+/g, " ").trim();
+  return flat.length > max ? flat.slice(0, max) + "..." : flat;
+}
+
+function appendEvent(cwd: string, entry: TraceEvent): void {
+  try {
+    const file = eventsLogPath(cwd);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.appendFileSync(file, JSON.stringify(entry) + "\n", "utf8");
+  } catch {
+    // Logging must never change a guard decision.
+  }
+}
+
+function targetOf(tool: string, input: Record<string, unknown>): string | undefined {
+  if (tool === "bash" || tool === "eval") return undefined;
+  const paths = collectEditPaths(input).map((item) => clip(unwrapPath(item), 160));
+  return paths.length ? [...new Set(paths)].join(", ") : undefined;
+}
+
 export default function guardrails(pi: ExtensionAPI) {
   let consecutiveStopBlocks = 0;
 
@@ -255,29 +613,61 @@ export default function guardrails(pi: ExtensionAPI) {
     const cwd = ctx.cwd || process.cwd();
     const input = (event.input ?? {}) as Record<string, unknown>;
     const tool = event.toolName;
+    const contract = loadContract(cwd);
 
+    let result: Block | undefined;
     if (tool === "read") {
-      return inspectPaths(cwd, [stringField(input, "path")], "read");
-    }
-    if (tool === "write") {
-      return inspectPaths(cwd, [stringField(input, "path")], "write");
-    }
-    if (tool === "edit" || tool === "ast_edit") {
-      return inspectPaths(cwd, collectEditPaths(input), "write");
-    }
-    if (tool === "bash") {
-      return inspectShell(cwd, stringField(input, "command"));
-    }
-    if (tool === "eval") {
+      result = inspectPaths(cwd, [stringField(input, "path")], "read");
+    } else if (tool === "write") {
+      const target = stringField(input, "path");
+      result = inspectPaths(cwd, [target], "write") ?? inspectContractPath(cwd, target, contract);
+    } else if (tool === "edit" || tool === "ast_edit") {
+      const paths = collectEditPaths(input);
+      result = inspectPaths(cwd, paths, "write");
+      if (!result) {
+        for (const item of paths) {
+          result = inspectContractPath(cwd, item, contract);
+          if (result) break;
+        }
+      }
+    } else if (tool === "bash") {
+      const command = stringField(input, "command");
+      result = inspectShell(cwd, command);
+      if (!result) {
+        for (const segment of splitShell(command)) {
+          result = inspectHarnessShell(cwd, segment, contract);
+          if (result) break;
+        }
+      }
+    } else if (tool === "eval") {
       const code = stringField(input, "code");
       if (mentionsSecretEnv(code)) {
-        return { block: true, reason: "Blocked access to .env. Only .env.example may be read." };
-      }
-      if (mentionsProtected(code) && /\b(write|unlink|rm|rename|truncate|open)\b|writeFile|unlinkSync|rmSync/.test(code)) {
-        return { block: true, reason: "Blocked modification of data/protected/**. That path is read-only for agents." };
+        result = { block: true, reason: "Blocked access to .env. Only .env.example may be read." };
+      } else if (mentionsProtected(code) && /\b(write|unlink|rm|rename|truncate|open)\b|writeFile|unlinkSync|rmSync/.test(code)) {
+        result = { block: true, reason: "Blocked modification of data/protected/**. That path is read-only for agents." };
+      } else if (/\b(write|unlink|rm|rename|truncate)\b|writeFile|unlinkSync|rmSync|appendFile/.test(code)) {
+        const override = harnessEditAllowed();
+        for (const rule of activeRules(contract)) {
+          if (override && isHarnessLike(rule)) continue;
+          if (mentionsRule(code, rule)) {
+            result = { block: true, reason: ruleReason(rule) };
+            break;
+          }
+        }
       }
     }
-    return undefined;
+
+    if (result?.block) {
+      appendEvent(cwd, {
+        ts: new Date().toISOString(),
+        event: "tool_call",
+        tool,
+        target: targetOf(tool, input),
+        reason: clip(result.reason),
+        decision: "block",
+      });
+    }
+    return result;
   });
 
   pi.on("session_stop", async (_event, ctx) => {
@@ -290,27 +680,39 @@ export default function guardrails(pi: ExtensionAPI) {
     });
     const output = `${ran.stdout ?? ""}${ran.stderr ?? ""}`.trim();
     const failed = ran.status !== 0 || ran.error;
+    const exitNote = ran.error ? "stop-verify could not run" : "stop-verify exited " + String(ran.status);
+    const trace = (decision: TraceEvent["decision"], reason: string) => appendEvent(cwd, {
+      ts: new Date().toISOString(),
+      event: "session_stop",
+      tool: "session_stop",
+      target: "scripts/stop-verify.sh",
+      reason: clip(reason),
+      decision,
+    });
     if (!failed) {
       consecutiveStopBlocks = 0;
+      trace("pass", "stop-verify exited 0");
       return undefined;
     }
     if (consecutiveStopBlocks >= MAX_STOP_CONTINUATIONS) {
       const reason = [
         `stop-verify still failing after ${MAX_STOP_CONTINUATIONS} continuation requests.`,
         "The session is allowed to settle so the gate cannot loop forever.",
-        output || `stop-verify exited ${ran.status ?? "with an error"}`,
+        output || exitNote,
       ].join("\n");
       consecutiveStopBlocks = 0;
+      trace("release_after_limit", exitNote + "; released after " + MAX_STOP_CONTINUATIONS + " continuations");
       if (ctx.hasUI) ctx.ui.notify(reason, "warning");
       return undefined;
     }
     consecutiveStopBlocks += 1;
+    trace("block", exitNote + "; continuation " + consecutiveStopBlocks + "/" + MAX_STOP_CONTINUATIONS);
     return {
       decision: "block",
       reason: [
         `Verification failed. Continuation ${consecutiveStopBlocks}/${MAX_STOP_CONTINUATIONS}.`,
         "Fix the failure, then finish again. scripts/stop-verify.sh must pass.",
-        output || `stop-verify exited ${ran.status ?? "with an error"}`,
+        output || exitNote,
       ].join("\n"),
     };
   });

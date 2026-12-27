@@ -1,0 +1,22 @@
+{
+  "task_id": "replace-with-task-id",
+  "stage": "Investigate",
+  "confirmed_facts": [],
+  "rejected_hypotheses": [
+    {
+      "hypothesis": "A hypothesis that was tried and ruled out.",
+      "why_rejected": "Why it does not explain the evidence.",
+      "evidence": "Command or observation that rejected it."
+    }
+  ],
+  "decisions": [],
+  "external_actions": [
+    {
+      "id": "example-external-action",
+      "action": "Describe the external side effect, such as git push or gh pr create.",
+      "idempotency_key": "stable-id-used-to-reconcile",
+      "status": "Planned",
+      "last_checked_at": null
+    }
+  ]
+}

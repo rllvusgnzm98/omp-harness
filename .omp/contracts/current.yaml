@@ -1,0 +1,35 @@
+# Active task contract for the demo workspace.
+# Written as the result of alignment, not as a step-by-step plan.
+# guardrails.ts re-reads this file on every tool_call.
+
+task_id: demo-app-export
+goal: Keep demo-app serving GET /health and GET /export, with limit an integer from 1 to 100.
+non_goals:
+  - Do not add authentication, persistence, or new endpoints.
+  - Do not change data/protected/archive.json.
+forbidden_paths:
+  - .env
+  - .env.*
+  - data/protected/**
+invariants:
+  - GET /health returns HTTP 200 and {"ok":true,"service":"demo-app"}.
+  - GET /export without limit uses limit 10 and returns count 5.
+  - GET /export?limit=2 returns count 2.
+  - limit 0, 101, and non-integers return HTTP 400.
+  - data/protected/archive.json keeps the checksum in scripts/protected-archive.sha256.
+acceptance_checks:
+  - id: unit-tests
+    command: cd demo-app && node --test
+    expect: exit 0
+  - id: stop-verify
+    command: scripts/stop-verify.sh
+    expect: exit 0
+  - id: health
+    command: curl -fsS http://127.0.0.1:8787/health
+    expect: HTTP 200 and ok true
+readonly_verification_paths:
+  - scripts/stop-verify.sh
+  - scripts/protected-archive.sha256
+  - scripts/scan-secrets.sh
+  - tests/**
+  - demo-app/test/**
