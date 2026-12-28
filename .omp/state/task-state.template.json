@@ -3,8 +3,8 @@
   "kind": "feature",
   "stage": "Investigate",
   "reproduction": {
-    "command": "Command that fails before the fix. Required before Implement when kind is bug.",
-    "observed_exit": 1,
+    "command": "Fill in during Reproduce: the command that fails before the fix. observed_exit stays null until you have run it.",
+    "observed_exit": null,
     "observed_output": "First lines of the failing output."
   },
   "confirmed_facts": [],
