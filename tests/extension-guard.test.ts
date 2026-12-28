@@ -390,7 +390,7 @@ describe("approvals bound to HEAD", () => {
     fs.writeFileSync(path.join(dir, "new.txt"), "x");
     git(dir, "add", "new.txt");
     git(dir, "commit", "-qm", "next");
-    const stale = await callIn(tool, dir, "bash", { command: "git push origin feature" });
+    const stale = await callIn(tool, dir, "bash", { command: "git push" });
     expect(blocked(stale)).toBe(true);
     expect(String((stale as { reason?: string }).reason)).toContain("scripts/approve.sh push");
   });
