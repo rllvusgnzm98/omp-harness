@@ -8,3 +8,7 @@ demo-app/.runtime/
 .omp/state/events.jsonl
 .omp/state/weekly-flaky-scan.txt
 .omp/state/contract-draft.yaml
+.omp/state/verify-report.json
+.omp/state/verifier-report.json
+.omp/state/stop-gate.json
+.omp/state/approvals.jsonl

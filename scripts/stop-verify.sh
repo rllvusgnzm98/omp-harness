@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Verification script for the omp session_stop extension.
-# Exit 0 means the gate may settle. Any non-zero exit is treated as a failure by the extension.
-# Failures here exit 2 so a caller can distinguish a verification failure from a missing script.
+# Verification script for the omp session_stop extension, CI, and ship-check.
+# Exit 0 means the gate may settle. Failures exit 2.
+# The work it runs comes from the active contract: see scripts/verify-contract.mjs.
 set -u
 
-ROOT="${CLAUDE_PROJECT_DIR:-}"
+ROOT="${OMP_PROJECT_DIR:-${CLAUDE_PROJECT_DIR:-}}"
 if [ -z "$ROOT" ]; then
   ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 fi
@@ -23,37 +23,29 @@ fail() {
   exit 2
 }
 
+# An acceptance check that calls this script again must not recurse.
+if [ "${STOP_VERIFY_ACTIVE:-}" = "1" ]; then
+  echo "stop-verify: nested call inside an acceptance check, skipped"
+  exit 0
+fi
+
 if [ "${STOP_VERIFY_FORCE_FAIL:-}" = "1" ]; then
   fail "STOP_VERIFY_FORCE_FAIL=1 is set; core verification was forced to fail"
 fi
 
-PROTECTED="data/protected/archive.json"
 EXPECTED="scripts/protected-archive.sha256"
-
-if [ ! -f "$PROTECTED" ]; then
-  fail "protected file missing: $PROTECTED"
+if [ -f "$EXPECTED" ]; then
+  if ! sha256sum -c "$EXPECTED" >/dev/null 2>&1; then
+    fail "protected file changed, missing, or checksum mismatch (see $EXPECTED)"
+  fi
+  echo "stop-verify: protected checksums ok"
+elif [ -d data/protected ]; then
+  fail "data/protected exists but $EXPECTED is missing"
+else
+  echo "stop-verify: no protected checksum file, skipped"
 fi
 
-if [ ! -f "$EXPECTED" ]; then
-  fail "protected checksum file missing: $EXPECTED"
-fi
-
-if ! sha256sum -c "$EXPECTED" >/dev/null 2>&1; then
-  fail "protected file changed or checksum mismatch: $PROTECTED"
-fi
-
-if [ ! -d demo-app ]; then
-  fail "demo-app directory missing"
-fi
-
-TEST_LOG="$(mktemp)"
-if ! (cd demo-app && node --test) >"$TEST_LOG" 2>&1; then
-  echo "stop-verify blocked: demo-app tests failed" >&2
-  sed -n '1,80p' "$TEST_LOG" >&2
-  rm -f "$TEST_LOG"
-  exit 2
-fi
-rm -f "$TEST_LOG"
-
-echo "stop-verify passed: demo-app tests ok, protected archive intact"
+command -v node >/dev/null 2>&1 || fail "node is not on PATH"
+STOP_VERIFY_ACTIVE=1 node scripts/verify-contract.mjs || fail "contract verification failed (see .omp/state/verify-report.json)"
+echo "stop-verify passed"
 exit 0

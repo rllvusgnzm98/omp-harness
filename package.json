@@ -1,0 +1,13 @@
+{
+  "name": "omp-harness",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "bun test",
+    "verify": "scripts/stop-verify.sh",
+    "ship-check": "scripts/ship-check.sh"
+  },
+  "devDependencies": {
+    "@oh-my-pi/pi-coding-agent": "19.8.14"
+  }
+}
