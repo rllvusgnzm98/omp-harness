@@ -186,9 +186,31 @@ function revParse(cwd: string, ref: string): string | null {
   return ran.status === 0 ? ran.stdout.trim() : null;
 }
 
+function withoutRedirects(args: string[]): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i] ?? "";
+    const redirect = /^[0-9]*(?:>>?|<|&>)(&?[0-9-]*)$/.exec(arg);
+    if (redirect) {
+      if (!redirect[1]) i++; // bare operator: the next token is its target
+      continue;
+    }
+    if (/^[0-9]*(?:>>?|<|&>)/.test(arg)) continue; // operator with its target attached, e.g. 2>&1 or >log
+    out.push(arg);
+  }
+  return out;
+}
+
+// A fork PR names a branch that may exist only as a remote-tracking ref.
+function resolvesToSha(cwd: string, ref: string, sha: string | null): boolean {
+  if (revParse(cwd, ref) === sha) return true;
+  const ran = spawnSync("git", ["for-each-ref", "--format=%(objectname)", "refs/remotes/*/" + ref], { cwd, encoding: "utf8" });
+  return ran.status === 0 && ran.stdout.split("\n").some((line) => line.trim() !== "" && line.trim() === sha);
+}
+
 function outboundDecision(cwd: string, action: string, label: string, published: string[] = []): Block | "approved" {
   const sha = headSha(cwd);
-  const stray = published.find((ref) => revParse(cwd, ref) !== sha);
+  const stray = published.find((ref) => !resolvesToSha(cwd, ref, sha));
   if (stray !== undefined) {
     return { block: true, reason: "Blocked " + label + ". It would publish " + stray + ", which is not the approved HEAD " + (sha ?? "(unknown)") + ". Check out the commit you want to ship and get it approved." };
   }
@@ -219,7 +241,7 @@ function inspectGit(cwd: string, tokens: string[]): Block | "approved" | undefin
       return { block: true, reason: "Blocked git push of tags. Approvals cover one commit, not tags." };
     }
     // Every refspec source after the remote must resolve to the approved HEAD.
-    const positional = rest.filter((arg) => !arg.startsWith("-"));
+    const positional = withoutRedirects(rest).filter((arg) => !arg.startsWith("-"));
     const sources = positional.slice(1).map((spec) => spec.split(":")[0] || "HEAD");
     return outboundDecision(cwd, "push", "git push", sources);
   }
@@ -236,17 +258,22 @@ function inspectGh(cwd: string, tokens: string[]): Block | "approved" | undefine
   const args = tokens.slice(i + 1).filter((arg) => !arg.startsWith("-"));
   const all = tokens.slice(i + 1);
   if (args[0] !== "pr") return undefined;
-  const optionValue = (name: string) => {
-    const at = all.findIndex((arg) => arg === name || arg.startsWith(name + "="));
-    if (at < 0) return undefined;
-    return all[at]!.includes("=") ? all[at]!.slice(name.length + 1) : all[at + 1];
+  const optionValues = (name: string) => {
+    const values: (string | undefined)[] = [];
+    all.forEach((arg, at) => {
+      if (arg === name) values.push(all[at + 1]);
+      else if (arg.startsWith(name + "=")) values.push(arg.slice(name.length + 1));
+    });
+    return values;
   };
+  const optionValue = (name: string) => optionValues(name).at(-1);
   if (args[1] === "merge") {
     if (all.includes("--auto")) return { block: true, reason: "Blocked gh pr merge --auto. Auto-merge stays off." };
     // --match-head-commit makes GitHub refuse the merge if the PR head is not the approved commit.
-    const match = optionValue("--match-head-commit");
+    // Every occurrence must match, so the guard and gh cannot disagree about which value wins.
+    const matches = optionValues("--match-head-commit");
     const sha = headSha(cwd);
-    if (!match || !sha || match !== sha) {
+    if (matches.length === 0 || !sha || matches.some((value) => value !== sha)) {
       return { block: true, reason: "Blocked gh pr merge. Pass --match-head-commit " + (sha ?? "<HEAD>") + " so only the approved commit can be merged." };
     }
     return outboundDecision(cwd, "merge", "gh pr merge");

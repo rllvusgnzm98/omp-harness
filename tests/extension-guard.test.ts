@@ -371,6 +371,10 @@ describe("approvals bound to HEAD", () => {
     fs.writeFileSync(ledger, JSON.stringify({ action: "push", sha }) + "\n" + JSON.stringify({ action: "pr", sha }) + "\n");
     expect(blocked(await callIn(tool, dir, "bash", { command: "git push origin main" }))).toBe(false);
     expect(blocked(await callIn(tool, dir, "bash", { command: "git push" }))).toBe(false);
+    expect(blocked(await callIn(tool, dir, "bash", { command: "git push origin HEAD 2>&1" }))).toBe(false);
+    expect(blocked(await callIn(tool, dir, "bash", { command: "git push origin HEAD > /tmp/push.log" }))).toBe(false);
+    git(dir, "update-ref", "refs/remotes/fork/fork-branch", sha);
+    expect(blocked(await callIn(tool, dir, "bash", { command: "gh pr create --fill --head me:fork-branch" }))).toBe(false);
     expect(blocked(await callIn(tool, dir, "bash", { command: "gh pr create --fill" }))).toBe(false);
     expect(blocked(await callIn(tool, dir, "bash", { command: "gh pr merge 1" }))).toBe(true);
     expect(blocked(await callIn(tool, dir, "bash", { command: "git push --force origin feature" }))).toBe(true);
@@ -402,6 +406,7 @@ describe("approvals bound to HEAD", () => {
     fs.writeFileSync(path.join(dir, ".omp/state/approvals.jsonl"), JSON.stringify({ action: "merge", sha }) + "\n");
     expect(blocked(await callIn(tool, dir, "bash", { command: "gh pr merge 1 --squash" }))).toBe(true);
     expect(blocked(await callIn(tool, dir, "bash", { command: `gh pr merge 1 --squash --match-head-commit ${sha}` }))).toBe(false);
+    expect(blocked(await callIn(tool, dir, "bash", { command: `gh pr merge 1 --match-head-commit ${sha} --match-head-commit 0000000` }))).toBe(true);
     expect(blocked(await callIn(tool, dir, "bash", { command: "gh pr merge 1 --auto --squash" }))).toBe(true);
   });
 
