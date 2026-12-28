@@ -111,11 +111,11 @@ External side effects use `Planned -> Submitted -> Unknown -> Confirmed`. After 
 
 ### Approvals bound to a commit
 
-`git push`, `gh pr create`, and `gh pr merge` are blocked unless `.omp/state/approvals.jsonl` holds a human approval for that action and the current HEAD. A person records one with `scripts/approve.sh push|pr|merge`; the agent cannot run that script or write the ledger, even with `OMP_ALLOW_HARNESS_EDIT=1`. A new commit needs a new approval. Force-push, ref deletion, `git reset --hard`, and `gh pr merge --auto` stay blocked.
+`git push`, `gh pr create`, and `gh pr merge` are blocked unless `.omp/state/approvals.jsonl` holds a human approval for that action and the current HEAD. A person records one with `scripts/approve.sh push|pr|merge`; the agent cannot run that script or write the ledger, even with `OMP_ALLOW_HARNESS_EDIT=1`. Every ref a push would publish must resolve to that HEAD, `gh pr create --head` must name it, and `gh pr merge` must pass `--match-head-commit <HEAD>` so GitHub refuses to merge any other PR head. Approved commands still go through the `.env` and protected-path checks. A new commit needs a new approval. Force-push, ref deletion, tag pushes, `git reset --hard`, and `gh pr merge --auto` stay blocked.
 
 ### After the pull request
 
-`pr-feedback` keeps the loop going after a PR exists. `scripts/pr-status.sh` reads checks, review decision, and comments for the branch's PR into `.omp/state/pr-status.json` and exits 0 (green), 3 (running), or 2 (action needed). On 2 the agent goes back to `Implement`, reproduces the CI failure locally, fixes, verifies, and asks for a new push approval. `.github/PULL_REQUEST_TEMPLATE.md` carries the four review-brief items.
+`pr-feedback` keeps the loop going after a PR exists. `scripts/pr-status.sh` reads checks, review decision, unresolved review threads, and comments for the branch's PR into `.omp/state/pr-status.json` and exits 0 (checks reported and green, nothing unresolved), 3 (no checks yet, or still running), or 2 (action needed). On 2 the agent goes back to `Implement`, reproduces the CI failure locally, fixes, verifies, and asks for a new push approval. `.github/PULL_REQUEST_TEMPLATE.md` carries the four review-brief items.
 
 ### Repeated corrections
 

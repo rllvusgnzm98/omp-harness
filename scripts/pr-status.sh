@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Post-PR loop: read CI checks and review feedback for the current branch's pull request.
 # Read-only. Writes .omp/state/pr-status.json and prints what needs action.
-# Exit 0 = checks green and no changes requested, 3 = checks still running, 2 = action needed, 1 = cannot query.
+# Exit 0 = checks reported and green, no changes requested, no unresolved review threads;
+# 3 = no checks reported yet or still running; 2 = action needed; 1 = cannot query.
 set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT" || exit 1
@@ -16,16 +17,29 @@ if ! pr="$(gh pr view "$branch" --json number,url,state,isDraft,headRefOid,revie
 fi
 number="$(printf '%s' "$pr" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).number))')"
 repo="$(gh repo view --json nameWithOwner -q .nameWithOwner 2>/dev/null || true)"
-inline="[]"
+threads=""
 if [ -n "$repo" ]; then
-  inline="$(gh api "repos/$repo/pulls/$number/comments" --paginate 2>/dev/null || echo "[]")"
+  threads="$(gh api graphql -F owner="${repo%%/*}" -F name="${repo#*/}" -F number="$number" -f query='
+    query($owner: String!, $name: String!, $number: Int!) {
+      repository(owner: $owner, name: $name) { pullRequest(number: $number) {
+        reviewThreads(first: 100) { pageInfo { hasNextPage } nodes {
+          isResolved isOutdated path line
+          comments(first: 20) { nodes { author { login } body } } } } } } }' 2>/dev/null || true)"
+fi
+if [ -z "$threads" ]; then
+  echo "pr-status: could not read review threads for PR #$number" >&2
+  exit 1
 fi
 
-PR_JSON="$pr" INLINE_JSON="$inline" LOCAL_SHA="$(git rev-parse HEAD)" node <<'NODE'
+PR_JSON="$pr" THREADS_JSON="$threads" LOCAL_SHA="$(git rev-parse HEAD)" node <<'NODE'
 const fs = require("node:fs");
 const pr = JSON.parse(process.env.PR_JSON);
-let inline = [];
-try { inline = JSON.parse(process.env.INLINE_JSON); } catch {}
+const threadPage = JSON.parse(process.env.THREADS_JSON).data.repository.pullRequest.reviewThreads;
+const threads = threadPage.nodes.map((t) => ({
+  resolved: t.isResolved, outdated: t.isOutdated, path: t.path, line: t.line,
+  comments: t.comments.nodes.map((c) => ({ user: c.author?.login, body: c.body })),
+}));
+const unresolved = threads.filter((t) => !t.resolved);
 const checks = (pr.statusCheckRollup || []).map((c) => ({
   name: c.name || c.context,
   status: c.status || c.state,
@@ -42,7 +56,8 @@ const report = {
   pr_head: pr.headRefOid, local_head: process.env.LOCAL_SHA,
   review_decision: pr.reviewDecision || null,
   failing, pending: pending.map((c) => c.name),
-  inline_comments: inline.map((c) => ({ id: c.id, user: c.user?.login, path: c.path, line: c.line, body: c.body, in_reply_to: c.in_reply_to_id ?? null })),
+  unresolved_threads: unresolved,
+  more_threads: threadPage.pageInfo.hasNextPage,
   comments: (pr.comments || []).map((c) => ({ user: c.author?.login, body: c.body })),
   reviews: (pr.reviews || []).filter((r) => r.body || r.state === "CHANGES_REQUESTED").map((r) => ({ user: r.author?.login, state: r.state, body: r.body })),
 };
@@ -51,10 +66,12 @@ console.log(`PR #${report.number} ${report.state}${report.draft ? " (draft)" : "
 if (report.pr_head !== report.local_head) console.log(`note: PR head ${report.pr_head} differs from local HEAD ${report.local_head}`);
 console.log(`checks: ${checks.length} total, ${failing.length} failing, ${pending.length} pending`);
 for (const c of failing) console.log(`  FAIL ${c.name} ${c.url || ""}`);
-console.log(`review decision: ${report.review_decision || "none"}; ${report.inline_comments.length} inline comment(s), ${report.comments.length} conversation comment(s)`);
+console.log(`review decision: ${report.review_decision || "none"}; ${unresolved.length} unresolved review thread(s)${report.more_threads ? " (more than 100 threads, only the first page read)" : ""}, ${report.comments.length} conversation comment(s)`);
+for (const t of unresolved) console.log(`  OPEN ${t.path}:${t.line ?? "?"} ${t.comments[0]?.user ?? ""}: ${(t.comments[0]?.body ?? "").split("\n")[0].slice(0, 120)}`);
 let code = 0;
-if (pending.length) code = 3;
-if (failing.length || changesRequested) code = 2;
-console.log(code === 0 ? "pr-status: green" : code === 3 ? "pr-status: waiting on checks" : "pr-status: action needed (details in .omp/state/pr-status.json)");
+// GitHub registers checks a few seconds after a push; an empty list is not a green result.
+if (pending.length || checks.length === 0) code = 3;
+if (failing.length || changesRequested || unresolved.length || report.more_threads) code = 2;
+console.log(code === 0 ? "pr-status: green" : code === 3 ? (checks.length ? "pr-status: waiting on checks" : "pr-status: no checks reported yet; query again shortly") : "pr-status: action needed (details in .omp/state/pr-status.json)");
 process.exit(code);
 NODE

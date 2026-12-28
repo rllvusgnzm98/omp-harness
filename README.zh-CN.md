@@ -111,11 +111,11 @@ CI 里的 `harness-change` 任务会在 PR 改动 harness 或验收路径时失�
 
 ### 绑定到 commit 的审批
 
-`git push`、`gh pr create` 和 `gh pr merge` 默认被拦截，除非 `.omp/state/approvals.jsonl` 里有针对该动作和当前 HEAD 的人工审批。审批由人运行 `scripts/approve.sh push|pr|merge` 记录；agent 不能运行这个脚本，也不能写这个文件，即使设置了 `OMP_ALLOW_HARNESS_EDIT=1`。新的 commit 需要新的审批。强制推送、删除远端分支、`git reset --hard` 和 `gh pr merge --auto` 始终被拦截。
+`git push`、`gh pr create` 和 `gh pr merge` 默认被拦截，除非 `.omp/state/approvals.jsonl` 里有针对该动作和当前 HEAD 的人工审批。审批由人运行 `scripts/approve.sh push|pr|merge` 记录；agent 不能运行这个脚本，也不能写这个文件，即使设置了 `OMP_ALLOW_HARNESS_EDIT=1`。推送的每个 ref 都必须指向这个 HEAD，`gh pr create --head` 必须是它，`gh pr merge` 必须带 `--match-head-commit <HEAD>`，这样 PR 头不是被批准的 commit 时 GitHub 会拒绝合并。审批放行的命令仍要经过 `.env` 和受保护路径检查。新的 commit 需要新的审批。强制推送、删除远端分支、推送 tag、`git reset --hard` 和 `gh pr merge --auto` 始终被拦截。
 
 ### PR 之后
 
-`pr-feedback` 让循环在 PR 创建后继续。`scripts/pr-status.sh` 把该分支 PR 的检查结果、审查结论和评论写入 `.omp/state/pr-status.json`，退出码 0 表示全绿，3 表示仍在运行，2 表示需要处理。返回 2 时 agent 回到 `Implement`，先在本地复现 CI 失败，再修复、验证，并申请新的推送审批。`.github/PULL_REQUEST_TEMPLATE.md` 带有 review-brief 的四项内容。
+`pr-feedback` 让循环在 PR 创建后继续。`scripts/pr-status.sh` 把该分支 PR 的检查结果、审查结论、未解决的审查线程和评论写入 `.omp/state/pr-status.json`，退出码 0 表示检查已上报且全绿、没有未解决的线程，3 表示检查尚未上报或仍在运行，2 表示需要处理。返回 2 时 agent 回到 `Implement`，先在本地复现 CI 失败，再修复、验证，并申请新的推送审批。`.github/PULL_REQUEST_TEMPLATE.md` 带有 review-brief 的四项内容。
 
 ### 重复纠正
 
