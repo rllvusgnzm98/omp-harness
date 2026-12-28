@@ -21,12 +21,17 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
       - name: Secret content scan
         run: scripts/scan-secrets.sh
       - name: Contract acceptance checks (scripts/stop-verify.sh)
+        env:
+          # risk_paths are compared against the PR base, not the clean checkout.
+          OMP_BASE_REF: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || 'HEAD~1' }}
         run: scripts/stop-verify.sh </dev/null
       - name: Upload verify report
         if: always()
@@ -38,7 +43,6 @@ jobs:
 
   harness-tests:
     name: guardrails tests and apply smoke test
-    if: hashFiles('tests/extension-guard.test.ts') != ''
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -47,10 +51,13 @@ jobs:
         with:
           node-version: "22"
       - uses: oven-sh/setup-bun@v2
+        if: hashFiles('tests/extension-guard.test.ts') != ''
         with:
           bun-version: "1.5.0"
-      - run: bun install --frozen-lockfile
-      - run: bun test
+      - if: hashFiles('tests/extension-guard.test.ts') != ''
+        run: bun install --frozen-lockfile
+      - if: hashFiles('tests/extension-guard.test.ts') != ''
+        run: bun test
       - name: Apply to a fresh repository
         if: hashFiles('scripts/smoke-apply.sh') != ''
         run: scripts/smoke-apply.sh
@@ -66,7 +73,16 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - name: Check harness and verification paths
+      - name: Check harness and verification paths with the base branch's checker
         env:
           HARNESS_CHANGE_APPROVED: ${{ contains(github.event.pull_request.labels.*.name, 'harness-change-approved') }}
-        run: node scripts/check-harness-change.mjs "origin/${{ github.base_ref }}"
+          BASE: origin/${{ github.base_ref }}
+        run: |
+          checker=scripts/check-harness-change.mjs
+          if git cat-file -e "$BASE:$checker" 2>/dev/null; then
+            git worktree add --detach "$RUNNER_TEMP/base" "$BASE"
+            checker="$RUNNER_TEMP/base/$checker"
+          else
+            echo "::warning::$BASE has no $checker yet; using the PR's copy. The label is still required for harness changes."
+          fi
+          OMP_TARGET_DIR="$PWD" node "$checker" "$BASE"
