@@ -485,6 +485,13 @@ describe("contract-driven verification", () => {
     expect(broken.output).toContain("boom");
   });
 
+  test("an acceptance check without a command fails the gate", () => {
+    const dir = makeGitWorkspace("task_id: t\nacceptance_checks:\n  - id: ok\n    command: true\n  - id: typo\n    comand: true\n");
+    const { status, report } = verifyIn(dir);
+    expect(status).toBe(2);
+    expect(report.checks.find((c: { id: string }) => c.id === "typo").status).toBe("fail");
+  });
+
   test("a check that exceeds timeout_sec is stopped", () => {
     const dir = makeGitWorkspace("task_id: t\nacceptance_checks:\n  - id: slow\n    command: sleep 30\n    timeout_sec: 1\n");
     const started = Date.now();

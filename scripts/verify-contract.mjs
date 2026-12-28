@@ -104,6 +104,10 @@ if (!contract) {
   const checks = acceptanceChecks(contract);
   if (checks.length === 0) report.warnings.push("The contract has no acceptance_checks with a command.");
   for (const check of checks) {
+    if (check.command === null) {
+      fail({ id: check.id, detail: "acceptance check has no command. Fix the contract entry." });
+      continue;
+    }
     if (check.when === "manual") {
       report.checks.push({ id: check.id, command: check.command, status: "skipped", detail: "when: manual" });
       continue;

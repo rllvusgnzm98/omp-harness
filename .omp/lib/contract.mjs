@@ -154,10 +154,11 @@ export function readContract(root) {
 export function acceptanceChecks(doc) {
   const raw = Array.isArray(doc?.acceptance_checks) ? doc.acceptance_checks : [];
   return raw
-    .filter((item) => item && typeof item === "object" && typeof item.command === "string" && item.command.trim())
+    .filter((item) => item !== undefined && item !== null && item !== "")
     .map((item, index) => ({
-      id: item.id || `check-${index + 1}`,
-      command: item.command,
+      id: (item && typeof item === "object" && item.id) || `check-${index + 1}`,
+      // null marks a malformed entry; the gate reports it as a failure instead of skipping it.
+      command: item && typeof item === "object" && typeof item.command === "string" && item.command.trim() ? item.command : null,
       expect: item.expect || "exit 0",
       when: item.when || "stop",
       timeout_sec: Number(item.timeout_sec) > 0 ? Number(item.timeout_sec) : 120,
