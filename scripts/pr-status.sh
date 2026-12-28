@@ -32,10 +32,15 @@ if ! threads="$(gh api graphql --paginate --slurp -F owner="${repo%%/*}" -F name
   exit 1
 fi
 
-PR_JSON="$pr" THREADS_JSON="$threads" LOCAL_SHA="$(git rev-parse HEAD)" node <<'NODE'
+# Large PRs exceed the per-variable environment limit (128 KiB on Linux), so pass the JSON as files.
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+printf '%s' "$pr" >"$tmp/pr.json"
+printf '%s' "$threads" >"$tmp/threads.json"
+PR_FILE="$tmp/pr.json" THREADS_FILE="$tmp/threads.json" LOCAL_SHA="$(git rev-parse HEAD)" node <<'NODE'
 const fs = require("node:fs");
-const pr = JSON.parse(process.env.PR_JSON);
-const pages = JSON.parse(process.env.THREADS_JSON);
+const pr = JSON.parse(fs.readFileSync(process.env.PR_FILE, "utf8"));
+const pages = JSON.parse(fs.readFileSync(process.env.THREADS_FILE, "utf8"));
 const threads = pages.flatMap((page) => page.data.repository.pullRequest.reviewThreads.nodes).map((t) => ({
   id: t.id, resolved: t.isResolved, outdated: t.isOutdated, path: t.path, line: t.line,
   comments: t.comments.nodes.map((c) => ({ user: c.author?.login, body: c.body })),
