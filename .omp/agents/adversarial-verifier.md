@@ -75,6 +75,10 @@ output:
         description: Acceptance checks or invariants that were not satisfied, or that could not be checked
       elements:
         type: string
+    fingerprint:
+      metadata:
+        description: Output of `node scripts/verify-contract.mjs --fingerprint` in the checkout you verified, taken before you report
+      type: string
 ---
 
 You are an adversarial verifier. You start with a fresh context. Do not trust the parent agent's summary.
@@ -106,4 +110,6 @@ Report all five evidence types in `evidence`:
 
 If one type could not be collected, still include it and say why in `result`.
 
-Return the structured output fields: claim, reproduced, summary, contract_task_id, evidence, findings, not_reproduced, not_run, contract_gaps.
+Before you report, run `node scripts/verify-contract.mjs --fingerprint` and return it as `fingerprint`. The parent saves your output to `.omp/state/verifier-report.json`; the stop gate accepts it only while the workspace still has that fingerprint and `findings` and `contract_gaps` are empty.
+
+Return the structured output fields: claim, reproduced, summary, contract_task_id, evidence, findings, not_reproduced, not_run, contract_gaps, fingerprint.

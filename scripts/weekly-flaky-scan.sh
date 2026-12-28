@@ -1,27 +1,31 @@
 #!/usr/bin/env bash
-# Weekly chore entrypoint for cron, systemd, or GitHub Actions.
-# Runs demo-app tests three times. Optionally asks omp in print mode to summarize.
-# Does not commit, push, or open a pull request.
+# Scheduled flaky-check entrypoint (GitHub Actions weekly-flaky-scan.yml, or a local cron line).
+# Runs the contract's acceptance checks WEEKLY_RUNS times (default 3) and writes
+# .omp/state/weekly-flaky-scan.txt. Does not commit, push, or open a pull request.
 set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT" || exit 1
+runs="${WEEKLY_RUNS:-3}"
 
 pass=0
 fail=0
-report="$(mktemp)"
+mkdir -p .omp/state
+report=".omp/state/weekly-flaky-scan.txt"
 {
   echo "weekly flaky scan"
   echo "root: $ROOT"
+  echo "commit: $(git rev-parse HEAD 2>/dev/null || echo unknown)"
   date -u +"utc: %Y-%m-%dT%H:%M:%SZ"
 } >"$report"
 
-for i in 1 2 3; do
-  if (cd demo-app && node --test) >"/tmp/omp-flaky-scan-$i.log" 2>&1; then
+for i in $(seq 1 "$runs"); do
+  log=".omp/state/weekly-flaky-run-$i.log"
+  if node scripts/verify-contract.mjs --checks-only --report ".omp/state/weekly-flaky-run-$i.json" >"$log" 2>&1; then
     echo "run $i: pass" | tee -a "$report"
     pass=$((pass + 1))
   else
     echo "run $i: fail" | tee -a "$report"
-    sed -n '1,40p' "/tmp/omp-flaky-scan-$i.log" | tee -a "$report"
+    grep -v '^PASS ' "$log" | sed -n '1,40p' | tee -a "$report"
     fail=$((fail + 1))
   fi
 done
@@ -38,17 +42,12 @@ else
   status=1
 fi
 
-mkdir -p "$ROOT/.omp/state"
-cp "$report" "$ROOT/.omp/state/weekly-flaky-scan.txt"
-
 if [ "${WEEKLY_USE_OMP:-0}" = "1" ]; then
   if ! command -v omp >/dev/null 2>&1; then
     echo "WEEKLY_USE_OMP=1 but omp is not on PATH" >&2
-    rm -f "$report"
     exit 1
   fi
-  omp -p --no-session --cwd "$ROOT" "Summarize $ROOT/.omp/state/weekly-flaky-scan.txt. Say whether the demo-app tests look flaky. Do not edit files, do not commit, do not push, and do not open a pull request." || status=1
+  omp -p --no-session --cwd "$ROOT" "Summarize $ROOT/$report. Say whether the acceptance checks look flaky. Do not edit files, do not commit, do not push, and do not open a pull request." || status=1
 fi
 
-rm -f "$report"
 exit "$status"

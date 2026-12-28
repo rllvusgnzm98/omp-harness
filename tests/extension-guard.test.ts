@@ -13,6 +13,7 @@ const EXT = path.join(ROOT, ".omp/extensions/guardrails.ts");
 
 const EVENT_DIR = fs.mkdtempSync(path.join(process.env.TMPDIR || "/tmp", "omp-events-"));
 process.env.OMP_EVENTS_LOG = path.join(EVENT_DIR, "events.jsonl");
+process.env.OMP_STOP_GATE_STATE = path.join(EVENT_DIR, "stop-gate.json");
 delete process.env.OMP_ALLOW_HARNESS_EDIT;
 
 type Handler = (event: unknown, ctx: unknown) => Promise<unknown> | unknown;
@@ -296,5 +297,267 @@ describe("contract, harness authority, and event trace", () => {
       fs.writeFileSync(archive, original);
       process.env.OMP_EVENTS_LOG = previous;
     }
+  });
+});
+
+function git(cwd: string, ...args: string[]) {
+  const ran = spawnSync("git", ["-c", "user.name=test", "-c", "user.email=test@example.com", ...args], { cwd, encoding: "utf8" });
+  if (ran.status !== 0) throw new Error(`git ${args.join(" ")}: ${ran.stderr}`);
+  return ran.stdout.trim();
+}
+
+function makeGitWorkspace(contract?: string): string {
+  const dir = makeWorkspace(contract);
+  git(dir, "init", "-q", "-b", "main");
+  git(dir, "add", "-A");
+  git(dir, "commit", "-qm", "init");
+  return dir;
+}
+
+function stopEvent(sessionId: string, turn = 0) {
+  return { type: "session_stop", stop_hook_active: turn > 0, messages: [], turn_id: turn, session_id: sessionId, signal: new AbortController().signal };
+}
+
+const BUG_STATE = { task_id: "demo-app-export", kind: "bug", stage: "Reproduce", confirmed_facts: [], rejected_hypotheses: [], decisions: [], external_actions: [] };
+
+describe("stage gate", () => {
+  test("bug task without a failing reproduction cannot write source_paths", async () => {
+    const { tool } = await loadHandlers();
+    const dir = makeWorkspace(DEMO_CONTRACT);
+    fs.writeFileSync(path.join(dir, ".omp/state/task-state.json"), JSON.stringify(BUG_STATE));
+    const write = await callIn(tool, dir, "write", { path: "demo-app/src/server.mjs", content: "x" });
+    expect(blocked(write)).toBe(true);
+    expect(String((write as { reason?: string }).reason)).toContain("Reproduce");
+    const bashWrite = await callIn(tool, dir, "bash", { command: "echo x > demo-app/src/server.mjs" });
+    expect(blocked(bashWrite)).toBe(true);
+    const other = await callIn(tool, dir, "write", { path: "demo-app/README.md", content: "x" });
+    expect(blocked(other)).toBe(false);
+    process.env.OMP_ALLOW_HARNESS_EDIT = "1";
+    try {
+      const overridden = await callIn(tool, dir, "write", { path: "demo-app/src/server.mjs", content: "x" });
+      expect(blocked(overridden)).toBe(true);
+    } finally {
+      delete process.env.OMP_ALLOW_HARNESS_EDIT;
+    }
+  });
+
+  test("a recorded failing reproduction unlocks source_paths", async () => {
+    const { tool } = await loadHandlers();
+    const dir = makeWorkspace(DEMO_CONTRACT);
+    const state = { ...BUG_STATE, reproduction: { command: "cd demo-app && node --test", observed_exit: 1, observed_output: "not ok 1" } };
+    fs.writeFileSync(path.join(dir, ".omp/state/task-state.json"), JSON.stringify(state));
+    const write = await callIn(tool, dir, "write", { path: "demo-app/src/server.mjs", content: "x" });
+    expect(blocked(write)).toBe(false);
+  });
+
+  test("feature tasks are not gated", async () => {
+    const { tool } = await loadHandlers();
+    const dir = makeWorkspace(DEMO_CONTRACT);
+    fs.writeFileSync(path.join(dir, ".omp/state/task-state.json"), JSON.stringify({ ...BUG_STATE, kind: "feature" }));
+    const write = await callIn(tool, dir, "write", { path: "demo-app/src/server.mjs", content: "x" });
+    expect(blocked(write)).toBe(false);
+  });
+});
+
+describe("approvals bound to HEAD", () => {
+  test("git push and gh pr create need an approval for the current HEAD", async () => {
+    const { tool } = await loadHandlers();
+    const dir = makeGitWorkspace(DEMO_CONTRACT);
+    const sha = git(dir, "rev-parse", "HEAD");
+    expect(blocked(await callIn(tool, dir, "bash", { command: "git push origin feature" }))).toBe(true);
+    expect(blocked(await callIn(tool, dir, "bash", { command: "gh pr create --fill" }))).toBe(true);
+
+    const ledger = path.join(dir, ".omp/state/approvals.jsonl");
+    fs.writeFileSync(ledger, JSON.stringify({ action: "push", sha }) + "\n" + JSON.stringify({ action: "pr", sha }) + "\n");
+    expect(blocked(await callIn(tool, dir, "bash", { command: "git push origin main" }))).toBe(false);
+    expect(blocked(await callIn(tool, dir, "bash", { command: "git push" }))).toBe(false);
+    expect(blocked(await callIn(tool, dir, "bash", { command: "git push origin HEAD 2>&1" }))).toBe(false);
+    expect(blocked(await callIn(tool, dir, "bash", { command: "git push origin HEAD > /tmp/push.log" }))).toBe(false);
+    git(dir, "update-ref", "refs/remotes/fork/fork-branch", sha);
+    expect(blocked(await callIn(tool, dir, "bash", { command: "gh pr create --fill --head me:fork-branch" }))).toBe(false);
+    expect(blocked(await callIn(tool, dir, "bash", { command: "gh pr create --fill" }))).toBe(false);
+    expect(blocked(await callIn(tool, dir, "bash", { command: "gh pr merge 1" }))).toBe(true);
+    expect(blocked(await callIn(tool, dir, "bash", { command: "git push --force origin feature" }))).toBe(true);
+    expect(blocked(await callIn(tool, dir, "bash", { command: "git push origin :feature" }))).toBe(true);
+    expect(blocked(await callIn(tool, dir, "bash", { command: "git push origin main:feature" }))).toBe(false);
+    expect(blocked(await callIn(tool, dir, "bash", { command: "git push --tags origin" }))).toBe(true);
+    expect(blocked(await callIn(tool, dir, "bash", { command: "gh pr create --fill --body-file .env" }))).toBe(true);
+    fs.writeFileSync(path.join(dir, "other.txt"), "x");
+    git(dir, "checkout", "-qb", "other");
+    git(dir, "add", "other.txt");
+    git(dir, "commit", "-qm", "unapproved");
+    git(dir, "checkout", "-q", "main");
+    expect(blocked(await callIn(tool, dir, "bash", { command: "git push origin other" }))).toBe(true);
+    expect(blocked(await callIn(tool, dir, "bash", { command: "git push origin other:main" }))).toBe(true);
+    expect(blocked(await callIn(tool, dir, "bash", { command: "gh pr create --fill --head other" }))).toBe(true);
+
+    fs.writeFileSync(path.join(dir, "new.txt"), "x");
+    git(dir, "add", "new.txt");
+    git(dir, "commit", "-qm", "next");
+    const stale = await callIn(tool, dir, "bash", { command: "git push" });
+    expect(blocked(stale)).toBe(true);
+    expect(String((stale as { reason?: string }).reason)).toContain("scripts/approve.sh push");
+  });
+
+  test("auto-merge stays blocked even with an approval", async () => {
+    const { tool } = await loadHandlers();
+    const dir = makeGitWorkspace(DEMO_CONTRACT);
+    const sha = git(dir, "rev-parse", "HEAD");
+    fs.writeFileSync(path.join(dir, ".omp/state/approvals.jsonl"), JSON.stringify({ action: "merge", sha }) + "\n");
+    expect(blocked(await callIn(tool, dir, "bash", { command: "gh pr merge 1 --squash" }))).toBe(true);
+    expect(blocked(await callIn(tool, dir, "bash", { command: `gh pr merge 1 --squash --match-head-commit ${sha}` }))).toBe(false);
+    expect(blocked(await callIn(tool, dir, "bash", { command: `gh pr merge 1 --match-head-commit ${sha} --match-head-commit 0000000` }))).toBe(true);
+    expect(blocked(await callIn(tool, dir, "bash", { command: "gh pr merge 1 --auto --squash" }))).toBe(true);
+  });
+
+  test("the agent cannot record its own approval", async () => {
+    const { tool } = await loadHandlers();
+    const dir = makeGitWorkspace(DEMO_CONTRACT);
+    process.env.OMP_ALLOW_HARNESS_EDIT = "1";
+    try {
+      expect(blocked(await callIn(tool, dir, "write", { path: ".omp/state/approvals.jsonl", content: "{}" }))).toBe(true);
+      expect(blocked(await callIn(tool, dir, "bash", { command: "echo '{}' >> .omp/state/approvals.jsonl" }))).toBe(true);
+      expect(blocked(await callIn(tool, dir, "bash", { command: "scripts/approve.sh push" }))).toBe(true);
+      expect(blocked(await callIn(tool, dir, "bash", { command: "APPROVE_YES=1 bash scripts/approve.sh pr" }))).toBe(true);
+    } finally {
+      delete process.env.OMP_ALLOW_HARNESS_EDIT;
+    }
+  });
+});
+
+describe("session_stop robustness", () => {
+  test("the continuation limit survives an extension reload", async () => {
+    const dir = makeWorkspace(DEMO_CONTRACT);
+    fs.writeFileSync(path.join(dir, "scripts/stop-verify.sh"), "#!/bin/sh\necho failing >&2\nexit 2\n");
+    const local = { cwd: dir, hasUI: false, ui: { notify() {} } };
+    const decision = (result: unknown) => (result as { decision?: string } | undefined)?.decision;
+    const first = await loadHandlers();
+    expect(decision(await first.stop(stopEvent("reload", 0), local))).toBe("block");
+    expect(decision(await first.stop(stopEvent("reload", 1), local))).toBe("block");
+    const second = await loadHandlers();
+    expect(decision(await second.stop(stopEvent("reload", 2), local))).toBe("block");
+    expect(decision(await second.stop(stopEvent("reload", 3), local))).not.toBe("block");
+    const other = await loadHandlers();
+    expect(decision(await other.stop(stopEvent("another-session", 0), local))).toBe("block");
+  });
+
+  test("a hanging stop-verify times out and blocks", async () => {
+    const dir = makeWorkspace(DEMO_CONTRACT);
+    fs.writeFileSync(path.join(dir, "scripts/stop-verify.sh"), "#!/bin/sh\nsleep 30\n");
+    process.env.OMP_STOP_VERIFY_TIMEOUT_SEC = "1";
+    try {
+      const { stop } = await loadHandlers();
+      const started = Date.now();
+      const result = await stop(stopEvent("timeout"), { cwd: dir, hasUI: false, ui: { notify() {} } });
+      expect(Date.now() - started).toBeLessThan(10_000);
+      expect((result as { decision?: string }).decision).toBe("block");
+      expect(JSON.stringify(result)).toContain("timed out");
+    } finally {
+      delete process.env.OMP_STOP_VERIFY_TIMEOUT_SEC;
+    }
+  });
+});
+
+function verifyIn(dir: string, ...args: string[]) {
+  const ran = spawnSync("node", [path.join(ROOT, "scripts/verify-contract.mjs"), ...args], {
+    cwd: dir,
+    encoding: "utf8",
+    env: { ...process.env, OMP_PROJECT_DIR: dir, STOP_VERIFY_ACTIVE: "" },
+  });
+  const reportFile = path.join(dir, ".omp/state/verify-report.json");
+  const report = fs.existsSync(reportFile) ? JSON.parse(fs.readFileSync(reportFile, "utf8")) : null;
+  return { status: ran.status, output: `${ran.stdout}${ran.stderr}`, report };
+}
+
+const CHECKS_CONTRACT = `task_id: t
+goal: g
+forbidden_paths: []
+acceptance_checks:
+  - id: ok
+    command: echo fine
+  - id: expected-failure
+    command: exit 3
+    expect: exit 3
+  - id: manual-only
+    command: exit 1
+    when: manual
+`;
+
+describe("contract-driven verification", () => {
+  test("runs every acceptance check and honours expect and when", () => {
+    const dir = makeGitWorkspace(CHECKS_CONTRACT);
+    const { status, report, output } = verifyIn(dir);
+    expect(status).toBe(0);
+    expect(report.result).toBe("pass");
+    expect(report.checks.map((c: { id: string; status: string }) => `${c.id}:${c.status}`)).toEqual(["ok:pass", "expected-failure:pass", "manual-only:skipped"]);
+    expect(report.fingerprint).toMatch(/^[0-9a-f]{64}$/);
+    expect(output).toContain("verify-contract: pass");
+  });
+
+  test("a failing check fails the gate and the report keeps its output", () => {
+    const dir = makeGitWorkspace(CHECKS_CONTRACT + "  - id: broken\n    command: echo boom && exit 1\n");
+    const { status, report } = verifyIn(dir);
+    expect(status).toBe(2);
+    const broken = report.checks.find((c: { id: string }) => c.id === "broken");
+    expect(broken.status).toBe("fail");
+    expect(broken.output).toContain("boom");
+  });
+
+  test("an acceptance check without a command fails the gate", () => {
+    const dir = makeGitWorkspace("task_id: t\nacceptance_checks:\n  - id: ok\n    command: true\n  - id: typo\n    comand: true\n");
+    const { status, report } = verifyIn(dir);
+    expect(status).toBe(2);
+    expect(report.checks.find((c: { id: string }) => c.id === "typo").status).toBe("fail");
+  });
+
+  test("a check that exceeds timeout_sec is stopped", () => {
+    const dir = makeGitWorkspace("task_id: t\nacceptance_checks:\n  - id: slow\n    command: sleep 30\n    timeout_sec: 1\n");
+    const started = Date.now();
+    const { status, report } = verifyIn(dir);
+    expect(Date.now() - started).toBeLessThan(10_000);
+    expect(status).toBe(2);
+    expect(report.checks[0].status).toBe("timeout");
+  });
+
+  test("a bug task passes only when its recorded reproduction passes", () => {
+    const dir = makeGitWorkspace("task_id: t\nacceptance_checks:\n  - id: ok\n    command: true\n");
+    const statePath = path.join(dir, ".omp/state/task-state.json");
+    fs.writeFileSync(statePath, JSON.stringify({ task_id: "t", kind: "bug" }));
+    expect(verifyIn(dir).status).toBe(2);
+    fs.writeFileSync(statePath, JSON.stringify({ task_id: "t", kind: "bug", reproduction: { command: "test -f fixed.txt", observed_exit: 1 } }));
+    expect(verifyIn(dir).status).toBe(2);
+    fs.writeFileSync(path.join(dir, "fixed.txt"), "");
+    expect(verifyIn(dir).status).toBe(0);
+  });
+
+  test("changes under risk_paths need a verifier report for the current fingerprint", () => {
+    const dir = makeGitWorkspace("task_id: t\nacceptance_checks:\n  - id: ok\n    command: true\nrisk_paths:\n  - migrations/**\n");
+    expect(verifyIn(dir).status).toBe(0);
+    fs.mkdirSync(path.join(dir, "migrations"));
+    fs.writeFileSync(path.join(dir, "migrations/001.sql"), "drop table users;\n");
+    const missing = verifyIn(dir);
+    expect(missing.status).toBe(2);
+    expect(missing.output).toContain("adversarial-verifier");
+    const verifierPath = path.join(dir, ".omp/state/verifier-report.json");
+    const fingerprint = verifyIn(dir, "--fingerprint").output.trim();
+    fs.writeFileSync(verifierPath, JSON.stringify({ fingerprint, findings: [], contract_gaps: [] }));
+    expect(verifyIn(dir).status).toBe(0);
+    fs.writeFileSync(path.join(dir, "migrations/001.sql"), "drop table users cascade;\n");
+    expect(verifyIn(dir).output).toContain("stale");
+    const fresh = verifyIn(dir, "--fingerprint").output.trim();
+    fs.writeFileSync(verifierPath, JSON.stringify({ fingerprint: fresh, findings: [{ claim: "data loss" }], contract_gaps: [] }));
+    expect(verifyIn(dir).status).toBe(2);
+  });
+
+  test("repeated corrections without a rule produce a warning", () => {
+    const dir = makeGitWorkspace("task_id: t\nacceptance_checks:\n  - id: ok\n    command: true\n");
+    const env = { ...process.env, OMP_PROJECT_DIR: dir };
+    const record = (...args: string[]) => spawnSync("node", [path.join(ROOT, "scripts/record-correction.mjs"), ...args], { cwd: dir, encoding: "utf8", env });
+    record("no-mocks", "Do not mock the database in integration tests");
+    expect(verifyIn(dir).output).not.toContain("no-mocks");
+    expect(record("no-mocks").stdout).toContain("Second correction");
+    expect(verifyIn(dir).output).toContain("no-mocks");
+    record("--rule-written", "no-mocks");
+    expect(verifyIn(dir).output).not.toContain("no-mocks");
   });
 });

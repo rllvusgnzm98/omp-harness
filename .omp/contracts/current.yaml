@@ -1,6 +1,7 @@
 # Active task contract for the demo workspace.
 # Written as the result of alignment, not as a step-by-step plan.
 # guardrails.ts re-reads this file on every tool_call.
+# scripts/stop-verify.sh runs every acceptance check unless it sets when: manual.
 
 task_id: demo-app-export
 goal: Keep demo-app serving GET /health and GET /export, with limit an integer from 1 to 100.
@@ -21,15 +22,21 @@ acceptance_checks:
   - id: unit-tests
     command: cd demo-app && node --test
     expect: exit 0
-  - id: stop-verify
-    command: scripts/stop-verify.sh
+    timeout_sec: 120
+  - id: http-smoke
+    command: node demo-app/smoke/http-smoke.mjs
     expect: exit 0
-  - id: health
-    command: curl -fsS http://127.0.0.1:8787/health
-    expect: HTTP 200 and ok true
+    timeout_sec: 60
+# Changes under these paths need a fresh adversarial-verifier report before the stop gate passes.
+risk_paths:
+  - data/**
+# Bug tasks: writes here are blocked until task-state records a failing reproduction.
+source_paths:
+  - demo-app/src/**
 readonly_verification_paths:
   - scripts/stop-verify.sh
   - scripts/protected-archive.sha256
   - scripts/scan-secrets.sh
   - tests/**
   - demo-app/test/**
+  - demo-app/smoke/**

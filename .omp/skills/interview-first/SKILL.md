@@ -45,14 +45,18 @@ Write or update `.omp/contracts/current.yaml` with:
 - `non_goals`
 - `forbidden_paths`
 - `invariants`
-- `acceptance_checks`
+- `acceptance_checks`: each with `id`, `command`, and optional `expect`, `timeout_sec`, `when: manual`. Every non-manual check runs in the stop gate and CI, so each must be self-contained.
 - `readonly_verification_paths`
+- `source_paths` (optional): paths a bug fix may not touch before reproduction
+- `risk_paths` (optional): paths whose changes need a fresh adversarial-verifier report
 
 Start from `.omp/contracts/template.yaml` when no contract exists.
 
 Also write or update `.omp/state/task-state.json` from `.omp/state/task-state.template.json`:
 
 - `task_id` matches the contract
+- `kind` is `bug`, `feature`, `refactor`, or `chore`
+- `reproduction` (bug only): `command`, `observed_exit`, `observed_output`, filled in during Reproduce
 - `stage` is `Investigate`, or `Reproduce` when the task is a bug and reproduction has not been shown
 - `confirmed_facts` holds what the interview established
 - `rejected_hypotheses` stays for ideas that were tried and ruled out

@@ -13,10 +13,21 @@ forbidden_paths:
   - data/protected/**
 invariants:
   - Existing behavior that must stay true after the change.
+# Every check runs in scripts/stop-verify.sh, CI, and ship-check, unless it sets when: manual.
+# expect: "exit N" sets the expected exit code (default 0). timeout_sec defaults to 120.
+# Long-running services belong in a self-contained smoke script that starts and stops them.
 acceptance_checks:
   - id: example-check
-    command: scripts/stop-verify.sh
+    command: echo replace-with-a-real-check
     expect: exit 0
+    timeout_sec: 120
+# Optional. Changes under these paths need a fresh adversarial-verifier report
+# (.omp/state/verifier-report.json with the current fingerprint) before the stop gate passes.
+risk_paths:
+  - migrations/**
+# Optional. For kind: bug tasks, writes here are blocked until task-state records a failing reproduction.
+source_paths:
+  - src/**
 readonly_verification_paths:
   - scripts/stop-verify.sh
   - scripts/protected-archive.sha256
