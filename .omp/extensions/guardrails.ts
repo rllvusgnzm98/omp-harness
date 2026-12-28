@@ -181,8 +181,17 @@ function gitArgs(tokens: string[]): string[] | null {
   return args;
 }
 
-function outboundDecision(cwd: string, action: string, label: string): Block | "approved" {
+function revParse(cwd: string, ref: string): string | null {
+  const ran = spawnSync("git", ["rev-parse", "--verify", "--quiet", ref + "^{commit}"], { cwd, encoding: "utf8" });
+  return ran.status === 0 ? ran.stdout.trim() : null;
+}
+
+function outboundDecision(cwd: string, action: string, label: string, published: string[] = []): Block | "approved" {
   const sha = headSha(cwd);
+  const stray = published.find((ref) => revParse(cwd, ref) !== sha);
+  if (stray !== undefined) {
+    return { block: true, reason: "Blocked " + label + ". It would publish " + stray + ", which is not the approved HEAD " + (sha ?? "(unknown)") + ". Check out the commit you want to ship and get it approved." };
+  }
   if (sha && findApproval(cwd, action, sha)) return "approved";
   return {
     block: true,
@@ -206,7 +215,13 @@ function inspectGit(cwd: string, tokens: string[]): Block | "approved" | undefin
     if (rest.some((arg) => arg === "--delete" || arg === "-d" || arg === "--mirror" || arg === "--all" || arg.startsWith(":"))) {
       return { block: true, reason: "Blocked git push that deletes or mirrors remote refs." };
     }
-    return outboundDecision(cwd, "push", "git push");
+    if (rest.some((arg) => arg === "--tags" || arg === "--follow-tags")) {
+      return { block: true, reason: "Blocked git push of tags. Approvals cover one commit, not tags." };
+    }
+    // Every refspec source after the remote must resolve to the approved HEAD.
+    const positional = rest.filter((arg) => !arg.startsWith("-"));
+    const sources = positional.slice(1).map((spec) => spec.split(":")[0] || "HEAD");
+    return outboundDecision(cwd, "push", "git push", sources);
   }
   if (sub === "reset" && rest.includes("--hard")) {
     return { block: true, reason: "Blocked git reset --hard. This discards local changes and is not allowed." };
@@ -221,11 +236,25 @@ function inspectGh(cwd: string, tokens: string[]): Block | "approved" | undefine
   const args = tokens.slice(i + 1).filter((arg) => !arg.startsWith("-"));
   const all = tokens.slice(i + 1);
   if (args[0] !== "pr") return undefined;
+  const optionValue = (name: string) => {
+    const at = all.findIndex((arg) => arg === name || arg.startsWith(name + "="));
+    if (at < 0) return undefined;
+    return all[at]!.includes("=") ? all[at]!.slice(name.length + 1) : all[at + 1];
+  };
   if (args[1] === "merge") {
     if (all.includes("--auto")) return { block: true, reason: "Blocked gh pr merge --auto. Auto-merge stays off." };
+    // --match-head-commit makes GitHub refuse the merge if the PR head is not the approved commit.
+    const match = optionValue("--match-head-commit");
+    const sha = headSha(cwd);
+    if (!match || !sha || match !== sha) {
+      return { block: true, reason: "Blocked gh pr merge. Pass --match-head-commit " + (sha ?? "<HEAD>") + " so only the approved commit can be merged." };
+    }
     return outboundDecision(cwd, "merge", "gh pr merge");
   }
-  if (args[1] === "create") return outboundDecision(cwd, "pr", "gh pr create");
+  if (args[1] === "create") {
+    const head = optionValue("--head") ?? optionValue("-H");
+    return outboundDecision(cwd, "pr", "gh pr create", head ? [head.includes(":") ? head.split(":").pop()! : head] : []);
+  }
   return undefined;
 }
 
@@ -235,8 +264,7 @@ function inspectShellSegment(cwd: string, segment: string): Block | undefined {
     return { block: true, reason: "Blocked scripts/approve.sh. Approvals are recorded by a human outside the agent." };
   }
   const outbound = inspectGit(cwd, tokens) ?? inspectGh(cwd, tokens);
-  if (outbound === "approved") return undefined;
-  if (outbound) return outbound;
+  if (outbound && outbound !== "approved") return outbound;
 
   const name = commandName(tokens);
   const candidates = pathCandidates(tokens);

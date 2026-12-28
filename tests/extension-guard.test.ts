@@ -369,11 +369,23 @@ describe("approvals bound to HEAD", () => {
 
     const ledger = path.join(dir, ".omp/state/approvals.jsonl");
     fs.writeFileSync(ledger, JSON.stringify({ action: "push", sha }) + "\n" + JSON.stringify({ action: "pr", sha }) + "\n");
-    expect(blocked(await callIn(tool, dir, "bash", { command: "git push origin feature" }))).toBe(false);
+    expect(blocked(await callIn(tool, dir, "bash", { command: "git push origin main" }))).toBe(false);
+    expect(blocked(await callIn(tool, dir, "bash", { command: "git push" }))).toBe(false);
     expect(blocked(await callIn(tool, dir, "bash", { command: "gh pr create --fill" }))).toBe(false);
     expect(blocked(await callIn(tool, dir, "bash", { command: "gh pr merge 1" }))).toBe(true);
     expect(blocked(await callIn(tool, dir, "bash", { command: "git push --force origin feature" }))).toBe(true);
     expect(blocked(await callIn(tool, dir, "bash", { command: "git push origin :feature" }))).toBe(true);
+    expect(blocked(await callIn(tool, dir, "bash", { command: "git push origin main:feature" }))).toBe(false);
+    expect(blocked(await callIn(tool, dir, "bash", { command: "git push --tags origin" }))).toBe(true);
+    expect(blocked(await callIn(tool, dir, "bash", { command: "gh pr create --fill --body-file .env" }))).toBe(true);
+    fs.writeFileSync(path.join(dir, "other.txt"), "x");
+    git(dir, "checkout", "-qb", "other");
+    git(dir, "add", "other.txt");
+    git(dir, "commit", "-qm", "unapproved");
+    git(dir, "checkout", "-q", "main");
+    expect(blocked(await callIn(tool, dir, "bash", { command: "git push origin other" }))).toBe(true);
+    expect(blocked(await callIn(tool, dir, "bash", { command: "git push origin other:main" }))).toBe(true);
+    expect(blocked(await callIn(tool, dir, "bash", { command: "gh pr create --fill --head other" }))).toBe(true);
 
     fs.writeFileSync(path.join(dir, "new.txt"), "x");
     git(dir, "add", "new.txt");
@@ -388,7 +400,8 @@ describe("approvals bound to HEAD", () => {
     const dir = makeGitWorkspace(DEMO_CONTRACT);
     const sha = git(dir, "rev-parse", "HEAD");
     fs.writeFileSync(path.join(dir, ".omp/state/approvals.jsonl"), JSON.stringify({ action: "merge", sha }) + "\n");
-    expect(blocked(await callIn(tool, dir, "bash", { command: "gh pr merge 1 --squash" }))).toBe(false);
+    expect(blocked(await callIn(tool, dir, "bash", { command: "gh pr merge 1 --squash" }))).toBe(true);
+    expect(blocked(await callIn(tool, dir, "bash", { command: `gh pr merge 1 --squash --match-head-commit ${sha}` }))).toBe(false);
     expect(blocked(await callIn(tool, dir, "bash", { command: "gh pr merge 1 --auto --squash" }))).toBe(true);
   });
 
