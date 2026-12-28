@@ -1,5 +1,6 @@
 {
   "task_id": "demo-app-export",
+  "kind": "feature",
   "stage": "Investigate",
   "confirmed_facts": [
     "demo-app is a zero-dependency Node HTTP service.",

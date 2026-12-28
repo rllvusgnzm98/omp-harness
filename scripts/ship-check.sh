@@ -26,6 +26,15 @@ if ! scripts/stop-verify.sh </dev/null; then
 fi
 echo
 
+echo "== approvals for HEAD =="
+head_sha="$(git rev-parse HEAD)"
+if [ -f .omp/state/approvals.jsonl ] && grep -F "\"$head_sha\"" .omp/state/approvals.jsonl; then
+  :
+else
+  echo "none for $head_sha. A human runs scripts/approve.sh push|pr before those actions."
+fi
+echo
+
 branch="$(git branch --show-current)"
 echo "== branch =="
 echo "current branch: $branch"

@@ -12,3 +12,5 @@ demo-app/.runtime/
 .omp/state/verifier-report.json
 .omp/state/stop-gate.json
 .omp/state/approvals.jsonl
+.omp/state/weekly-flaky-*
+.omp/state/pr-status.json

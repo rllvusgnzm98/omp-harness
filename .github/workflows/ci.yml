@@ -1,0 +1,72 @@
+name: ci
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: stop gate and secret scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Secret content scan
+        run: scripts/scan-secrets.sh
+      - name: Contract acceptance checks (scripts/stop-verify.sh)
+        run: scripts/stop-verify.sh </dev/null
+      - name: Upload verify report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: verify-report
+          path: .omp/state/verify-report.json
+          if-no-files-found: ignore
+
+  harness-tests:
+    name: guardrails tests and apply smoke test
+    if: hashFiles('tests/extension-guard.test.ts') != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.5.0"
+      - run: bun install --frozen-lockfile
+      - run: bun test
+      - name: Apply to a fresh repository
+        if: hashFiles('scripts/smoke-apply.sh') != ''
+        run: scripts/smoke-apply.sh
+
+  harness-change:
+    name: harness change needs a human label
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Check harness and verification paths
+        env:
+          HARNESS_CHANGE_APPROVED: ${{ contains(github.event.pull_request.labels.*.name, 'harness-change-approved') }}
+        run: node scripts/check-harness-change.mjs "origin/${{ github.base_ref }}"

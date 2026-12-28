@@ -15,7 +15,7 @@ These rules apply to work in this repository. Keep this file short. If the same 
 Move in this order: `Investigate -> Reproduce -> Implement -> Verify -> Deliver -> Approval`.
 
 - Record the current stage in `.omp/state/task-state.json`.
-- For a bug fix, do not start Implement until Reproduce has a failing command and its observed output.
+- For a bug fix, set `kind: bug` and do not start Implement until Reproduce has a failing command and its observed output. Record them as `reproduction` (`command`, `observed_exit`, `observed_output`) in the task state. Until then the harness blocks writes to the contract's `source_paths`, and at the stop gate the same command must pass.
 - If one unit fails verification, send only that unit back. Use an isolated worktree subagent (`isolated: true`) for the rework so passing modules stay unchanged.
 - After a local fix, run the assembled acceptance checks again.
 
@@ -36,8 +36,9 @@ Move in this order: `Investigate -> Reproduce -> Implement -> Verify -> Deliver 
 - After a change, run the relevant tests and the contract's `acceptance_checks`.
 - If the change can affect `demo-app`, also load `verify-app`: start the server, call `/health`, and call `/export`, including an invalid `limit`.
 - Do not treat a passing unit test as proof that the service starts.
-- Before finishing, run `scripts/stop-verify.sh`. A non-zero result means the work is not done.
-- `.omp/extensions/guardrails.ts` runs that script on `session_stop` and asks for a continuation when it fails, up to 3 times.
+- Before finishing, run `scripts/stop-verify.sh`. It runs every acceptance check in the contract and writes `.omp/state/verify-report.json`. A non-zero result means the work is not done.
+- `.omp/extensions/guardrails.ts` runs that script on `session_stop` and asks for a continuation when it fails, up to 3 times per session. If it still fails after that, report the run as blocked.
+- A check that needs a running service should start and stop the service itself, so the gate and CI can run it.
 
 ## Challenge the conclusion
 
@@ -46,13 +47,15 @@ Move in this order: `Investigate -> Reproduce -> Implement -> Verify -> Deliver 
 - Keep only findings that include a command and the output that reproduced them.
 - The verifier reports five evidence types: structural, behavioral, integration, source, and judgment.
 - Use `risk-reviewer` when the diff touches deletion, migrations, credentials, or protected data.
+- When changed files match the contract's `risk_paths`, save the verifier's structured output to `.omp/state/verifier-report.json` with `fingerprint` set to `node scripts/verify-contract.mjs --fingerprint`, taken after your last edit. The stop gate rejects a missing, stale, or non-empty-findings report.
 
 ## Protect files and outbound actions
 
 - Do not read or edit `.env` or `.env.*`, except `.env.example`.
 - Do not edit or delete `data/protected/**`, harness files, or paths listed in the contract.
-- Do not run `git push`, `git push --force`, or `git reset --hard`.
-- Do not open a pull request or merge unless the user explicitly asked for that action.
+- Do not run `git push --force` or `git reset --hard`.
+- Do not push, open a pull request, or merge unless the user explicitly asked for that action. The harness also requires a human approval for the current HEAD: ask the user to run `scripts/approve.sh push|pr|merge`. Never write `.omp/state/approvals.jsonl` yourself.
+- After a PR exists, load `pr-feedback` and keep going until CI is green and review comments are handled.
 - Do not enable auto-merge.
 
 ## Reconcile before retry
@@ -66,6 +69,7 @@ External side effects use `Planned -> Submitted -> Unknown -> Confirmed` in `ext
 
 ## Repeated corrections
 
+- Record each user correction with `node scripts/record-correction.mjs <key> "<summary>"`. The stop gate warns from the second time.
 - If the user corrects the same mistake twice, write the missing rule into this file or into a skill, and add a regression case to `tests/extension-guard.test.ts` when the rule is enforced by the harness.
 - Ask what context was missing the first time.
 

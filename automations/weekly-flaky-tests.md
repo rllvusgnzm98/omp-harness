@@ -1,45 +1,17 @@
 # Weekly flaky-test automation
 
-omp is a terminal agent. It does not store scheduled tasks in a project database, and it has no desktop Automations panel.
+omp has no project automation database, so the schedule lives in GitHub Actions: `.github/workflows/weekly-flaky-scan.yml`.
 
-Use the operating system or CI to run `scripts/weekly-flaky-scan.sh`.
+Every Monday at 01:00 UTC (and on manual dispatch) it runs `scripts/weekly-flaky-scan.sh`, which runs the contract's acceptance checks `WEEKLY_RUNS` times (default 3) through `scripts/verify-contract.mjs --checks-only` and writes `.omp/state/weekly-flaky-scan.txt`.
 
-The script runs `demo-app` tests three times and writes `.omp/state/weekly-flaky-scan.txt`. It does not commit, push, or open a pull request.
+- The run uploads the scan text and per-run logs as an artifact.
+- When a run fails, the workflow opens one issue titled "Weekly flaky scan failed", or comments on the open one. It reconciles first, so reruns do not create duplicates.
+- It never commits, pushes, or opens a pull request.
 
-Set `WEEKLY_USE_OMP=1` only when a model is configured. That adds a headless `omp -p --no-session` summary. It still does not push.
+Run it locally with `scripts/weekly-flaky-scan.sh`. Set `WEEKLY_USE_OMP=1` to add a headless `omp -p --no-session` summary when a model is configured; it still does not push.
 
-## cron
-
-Template: `automations/weekly-flaky.cron`
+For a machine without GitHub Actions, a cron line is enough:
 
 ```cron
-0 9 * * 1 cd /workspace/omp-harness && scripts/weekly-flaky-scan.sh >> /tmp/omp-weekly-flaky.log 2>&1
+0 9 * * 1 cd /path/to/repo && scripts/weekly-flaky-scan.sh >> /tmp/omp-weekly-flaky.log 2>&1
 ```
-
-Install with `crontab -e` only after you choose the machine and the path. This repository does not install the crontab.
-
-## systemd timer
-
-Templates:
-
-- `automations/omp-weekly-flaky.service`
-- `automations/omp-weekly-flaky.timer`
-
-Copy them to `~/.config/systemd/user/`, adjust `WorkingDirectory`, then:
-
-```sh
-systemctl --user daemon-reload
-systemctl --user enable --now omp-weekly-flaky.timer
-```
-
-Do not enable the timer unless you want the weekly run.
-
-## GitHub Actions
-
-Template: `.github/workflows/weekly-chore.yml.example`
-
-Copy it to `.github/workflows/weekly-chore.yml` when the repository has a remote and you want the schedule.
-
-The example checks out the repo, runs the scan, and opens a draft pull request only when the scan fails and `gh` can create one. It does not merge, and it does not enable auto-merge.
-
-A draft PR needs `contents: write` and `pull-requests: write`, plus a branch that is not the default branch.

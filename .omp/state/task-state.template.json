@@ -1,6 +1,12 @@
 {
   "task_id": "replace-with-task-id",
+  "kind": "feature",
   "stage": "Investigate",
+  "reproduction": {
+    "command": "Command that fails before the fix. Required before Implement when kind is bug.",
+    "observed_exit": 1,
+    "observed_output": "First lines of the failing output."
+  },
   "confirmed_facts": [],
   "rejected_hypotheses": [
     {

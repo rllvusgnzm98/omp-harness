@@ -11,7 +11,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import {
-  APPROVALS_REL, findApproval, hasFailingReproduction, headSha, parseContractYaml, readTaskState, stringList,
+  APPROVALS_REL, HARNESS_PATHS, findApproval, hasFailingReproduction, headSha, parseContractYaml, readTaskState, stringList,
 } from "../lib/contract.mjs";
 
 export { parseContractYaml };
@@ -298,16 +298,7 @@ const CONTRACT_REL = ".omp/contracts/current.yaml";
 const STOP_GATE_STATE_REL = ".omp/state/stop-gate.json";
 
 /** Harness and verification assets the executor may not rewrite by default. */
-const DEFAULT_HARNESS_PATHS = [
-  ".omp/extensions/**",
-  ".omp/contracts/**",
-  ".omp/lib/**",
-  "scripts/stop-verify.sh",
-  "scripts/verify-contract.mjs",
-  "scripts/approve.sh",
-  "scripts/protected-archive.sha256",
-  ".github/workflows/**",
-];
+const DEFAULT_HARNESS_PATHS: string[] = HARNESS_PATHS;
 
 type Contract = {
   forbidden_paths: string[];

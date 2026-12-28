@@ -11,10 +11,12 @@ Run this before proposing a pull request. Do not push, merge, or enable auto-mer
 
 1. Run `git status --short --branch`. Look for temporary files, local notes, and `.env`.
 2. Run `scripts/scan-secrets.sh`. This scans file contents. A filename check is not enough.
-3. Run `scripts/stop-verify.sh`. It runs the demo-app tests and checks `data/protected/archive.json`.
+3. Run `scripts/stop-verify.sh`. It checks protected checksums and runs every acceptance check in the contract, and writes `.omp/state/verify-report.json`.
 4. Or run `scripts/ship-check.sh`, which does the steps above and the reconciliation check below.
 5. Confirm the current branch is not `main` or `master` unless the user explicitly asked to work there.
 6. State that branch protection and auto-merge are outside this repository unless a remote is configured. Do not turn auto-merge on.
+7. Check that a human approval exists for HEAD (`scripts/ship-check.sh` lists them). If not, ask the user to run `scripts/approve.sh push` and `scripts/approve.sh pr`. Do not write the ledger yourself.
+8. Fill `.github/PULL_REQUEST_TEMPLATE.md` with the review-brief items. After the PR exists, load `pr-feedback`.
 
 ## Reconcile before retry
 
@@ -37,4 +39,5 @@ If a push, `gh pr create`, comment, or deployment timed out, or the session resu
 - branch name
 - remote tracking state
 - whether a pull request already exists for this branch
+- approvals recorded for HEAD
 - whether a PR was opened (default: no)

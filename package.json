@@ -3,9 +3,12 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "bootstrap": "scripts/bootstrap.sh",
     "test": "bun test",
     "verify": "scripts/stop-verify.sh",
-    "ship-check": "scripts/ship-check.sh"
+    "smoke:apply": "scripts/smoke-apply.sh",
+    "ship-check": "scripts/ship-check.sh",
+    "pr-status": "scripts/pr-status.sh"
   },
   "devDependencies": {
     "@oh-my-pi/pi-coding-agent": "19.8.14"

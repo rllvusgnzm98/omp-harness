@@ -11,6 +11,20 @@ export const VERIFIER_REPORT_REL = ".omp/state/verifier-report.json";
 export const CORRECTIONS_REL = ".omp/state/corrections.json";
 export const APPROVALS_REL = ".omp/state/approvals.jsonl";
 
+/** Harness and verification assets. Read-only for the agent, and a PR that changes them needs a human label in CI. */
+export const HARNESS_PATHS = [
+  ".omp/extensions/**",
+  ".omp/contracts/**",
+  ".omp/lib/**",
+  "scripts/stop-verify.sh",
+  "scripts/verify-contract.mjs",
+  "scripts/approve.sh",
+  "scripts/check-harness-change.mjs",
+  "scripts/protected-archive.sha256",
+  ".github/workflows/**",
+  ".github/CODEOWNERS",
+];
+
 function stripComment(line) {
   let quote = null;
   for (let i = 0; i < line.length; i++) {

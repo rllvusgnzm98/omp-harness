@@ -1,0 +1,11 @@
+# Harness and verification assets. Pair with branch protection that requires code-owner review,
+# so a pull request cannot loosen the rules it is checked against.
+/.omp/extensions/        @rllvusgnzm98
+/.omp/contracts/         @rllvusgnzm98
+/.omp/lib/               @rllvusgnzm98
+/scripts/stop-verify.sh  @rllvusgnzm98
+/scripts/verify-contract.mjs @rllvusgnzm98
+/scripts/approve.sh      @rllvusgnzm98
+/scripts/check-harness-change.mjs @rllvusgnzm98
+/scripts/protected-archive.sha256 @rllvusgnzm98
+/.github/                @rllvusgnzm98

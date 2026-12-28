@@ -1,3 +1,0 @@
-# Install manually. This file is a template and is not loaded by omp.
-# Monday 09:00 in the machine's local timezone.
-0 9 * * 1 cd /workspace/omp-harness && scripts/weekly-flaky-scan.sh >> /tmp/omp-weekly-flaky.log 2>&1
